@@ -1,0 +1,29 @@
+# Secrets
+.env
+config_local.py
+
+# Runtime generated
+token_bd.json
+ind.json
+visit_accounts.json
+accounts.txt
+accounts.json
+devices.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
