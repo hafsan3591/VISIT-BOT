@@ -1,14 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-HAFSAN VISIT BOT - RENDER WEBHOOK + MULTI-UID + ADMIN ONLY
-=====================================================================
-- /visit <UID>        → নতুন ভিজিট শুরু (একাধিক UID একসাথে চলতে পারে)
-- /status             → চলমান ভিজিট দেখুন
-- /stop <UID>         → নির্দিষ্ট UID বন্ধ করুন
-- /stopall            → সব ভিজিট বন্ধ করুন
-- /accounts           → ফ্রেশ অ্যাকাউন্ট দেখুন
-- /pool               → টোকেন পুল দেখুন
-- /help               → হেল্প
+HAFSAN VISIT BOT - RENDER WEBHOOK (NO UPDATER BUG) + MULTI-UID + ADMIN ONLY
 """
 
 import asyncio
@@ -18,6 +10,7 @@ import os
 import time
 from datetime import datetime
 
+from aiohttp import web
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, ContextTypes
@@ -31,8 +24,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("HAFSAN_BOT")
 
-# ===== গ্লোবাল স্টেট =====
-_active_visits = {}   # uid -> {running, chat_id, message_id, start_t, task}
+_active_visits = {}
 _boot_time = time.time()
 
 FRESH_ACCOUNTS_PATH = os.path.join(
@@ -41,7 +33,6 @@ FRESH_ACCOUNTS_PATH = os.path.join(
 )
 
 
-# ===== হেল্পার =====
 def is_admin(user_id: int) -> bool:
     return user_id in config.ADMIN_IDS
 
@@ -85,13 +76,11 @@ def _delete_fresh_accounts():
     try:
         if os.path.exists(FRESH_ACCOUNTS_PATH):
             os.remove(FRESH_ACCOUNTS_PATH)
-            logger.info("🗑 Old fresh_accounts.json deleted")
     except OSError:
         pass
 
 
 async def _create_fresh_accounts(region: str) -> list:
-    """পুরনো ডিলিট → নতুন N অ্যাকাউন্ট → টোকেন → ফাইলে সেভ"""
     _delete_fresh_accounts()
     loop = asyncio.get_event_loop()
     accs = await loop.run_in_executor(
@@ -106,12 +95,9 @@ async def _create_fresh_accounts(region: str) -> list:
     return toks
 
 
-# ===== ভিজিট রানার =====
 async def _run_visit_single(uid: int, region: str, chat_id: int,
                              message_id: int, bot):
-    """একক UID এর সম্পূর্ণ ভিজিট"""
     try:
-        # ১. ফ্রেশ অ্যাকাউন্ট
         try:
             await bot.edit_message_text(
                 chat_id=chat_id, message_id=message_id,
@@ -130,7 +116,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
             )
             return
 
-        # ২. টার্গেট প্রোব
         payload = core.create_encrypted_uid_payload(uid)
         ssl_ctx = core.ssl.create_default_context()
         ssl_ctx.check_hostname = False
@@ -154,13 +139,11 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
             if not profile:
                 await bot.edit_message_text(
                     chat_id=chat_id, message_id=message_id,
-                    text=f"❌ <b>Player {uid} পাওয়া যায়নি</b>\n"
-                         f"<i>UID বা অঞ্চল চেক করুন।</i>",
+                    text=f"❌ <b>Player {uid} পাওয়া যায়নি</b>\n<i>UID বা অঞ্চল চেক করুন।</i>",
                     parse_mode=ParseMode.HTML,
                 )
                 return
 
-            # ৩. অ্যাক্টিভ টোকেন
             active_tokens = []
             seen = set()
             detected_region = str(profile.get("region") or "").upper()
@@ -173,8 +156,7 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
 
             for t in fresh_tokens:
                 reg = str(t.get("region") or "").upper()
-                srv = core.get_server_url(t.get("region", ""),
-                                           t.get("server_url"))
+                srv = core.get_server_url(t.get("region", ""), t.get("server_url"))
                 if detected_region in ("IND", "IN"):
                     if reg in ("IND", "IN") or srv == target_server:
                         _add(t.get("token"))
@@ -195,10 +177,8 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
             host = core.extract_host(target_server)
 
             state = {
-                "verified": 1,
-                "requests_sent": 0,
-                "failed": 0,
-                "throttled": 0,
+                "verified": 1, "requests_sent": 0,
+                "failed": 0, "throttled": 0,
                 "token_count": len(active_tokens),
                 "start_t": time.perf_counter(),
             }
@@ -210,7 +190,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                 el = time.perf_counter() - state["start_t"]
                 return "ULTRA" if el >= core.WARMUP_SECONDS else "WARMUP"
 
-            # ===== লাইভ এডিটর =====
             async def _live_editor():
                 try:
                     while not stop_evt.is_set():
@@ -219,8 +198,7 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                         ph = phase_now()
                         ph_emoji = "⚡ ULTRA" if ph == "ULTRA" else "⏱ WARMUP"
                         bar = _progress_bar(el, core.TOTAL_DURATION_SECONDS, 18)
-                        rate = (core.VISIT_PER_REQUEST_ULTRA
-                                if ph == "ULTRA"
+                        rate = (core.VISIT_PER_REQUEST_ULTRA if ph == "ULTRA"
                                 else core.VISIT_PER_REQUEST_WARM)
 
                         text = (
@@ -232,7 +210,7 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                             f"<b>📊 লাইভ কাউন্টার</b>\n"
                             f"├ ✅ ভিজিট : <b>{_fmt_num(state['verified'])}</b>\n"
                             f"├ 📨 অনুরোধ : {_fmt_num(state['requests_sent'])}\n"
-                            f"├ ❌ ব্যর্থ : {state['failed']}  |  ⚠ थ्रटল : {state['throttled']}\n"
+                            f"├ ❌ ব্যর্থ : {state['failed']}  |  ⚠ थ्रটল : {state['throttled']}\n"
                             f"├ 🔑 টোকেন : {state['token_count']}\n"
                             f"└ ⚡ ফেজ : {ph_emoji}  ({rate}/req)\n"
                             f"\n"
@@ -250,7 +228,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                 except asyncio.CancelledError:
                     return
 
-            # ===== থ্রটল-নিয়ন্ত্রিত ওয়ার্কার =====
             async def _worker(worker_id: int):
                 backoff = 0.0
                 try:
@@ -291,14 +268,11 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                                 except Exception:
                                     status_code = 0
 
-                                # ✅ সফল
                                 if status_code == 200 and body_len >= core.MIN_VALID_BODY_BYTES:
                                     state["verified"] += vpr
                                     if config.ADAPTIVE_THROTTLE and backoff > 0:
                                         backoff = max(0.0, backoff - 0.02)
                                     break
-
-                                # ⚠ থ্রটল → retry
                                 elif status_code in (429, 503):
                                     state["throttled"] += 1
                                     if config.RETRY_ON_THROTTLE and attempt < config.MAX_RETRIES:
@@ -309,8 +283,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                                     else:
                                         state["failed"] += 1
                                         break
-
-                                # 🚫 টোকেন ব্লক
                                 elif status_code in (401, 403):
                                     state["failed"] += 1
                                     async with token_lock:
@@ -321,8 +293,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                                             except ValueError:
                                                 pass
                                     break
-
-                                # ❌ অন্যান্য
                                 else:
                                     state["failed"] += 1
                                     break
@@ -336,13 +306,11 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                        for i in range(core.VISIT_THREADS_WARM)]
 
             try:
-                # Phase 1: WARMUP
                 while not stop_evt.is_set():
                     if time.perf_counter() - state["start_t"] >= core.WARMUP_SECONDS:
                         break
                     await asyncio.sleep(0.25)
 
-                # Phase 2: ULTRA
                 if not stop_evt.is_set():
                     extra = max(0, core.VISIT_THREADS_ULTRA - core.VISIT_THREADS_WARM)
                     for i in range(core.VISIT_THREADS_WARM,
@@ -354,7 +322,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                         stop_evt.set()
                         break
                     await asyncio.sleep(0.25)
-
             except asyncio.CancelledError:
                 pass
             finally:
@@ -365,23 +332,19 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                 await asyncio.gather(editor_task, *workers,
                                      return_exceptions=True)
 
-            # চূড়ান্ত রিপোর্ট
             final_text = (
-                f"<b>✅ ভিজিট সম্পন্ন</b>\n"
-                f"{'─' * 28}\n"
+                f"<b>✅ ভিজিট সম্পন্ন</b>\n{'─' * 28}\n"
                 f"🎯 <b>{profile.get('nickname') or uid}</b>\n"
                 f"├ UID : <code>{uid}</code>\n"
                 f"├ অঞ্চল : {_region_flag(detected_region)} {detected_region or '?'}\n"
                 f"└ লেভেল : {profile.get('level', 0)}  |  লাইক : {_fmt_num(profile.get('likes', 0))}\n"
-                f"\n"
-                f"<b>📊 ফলাফল</b>\n"
+                f"\n<b>📊 ফলাফল</b>\n"
                 f"├ ✅ ভিজিট : <b>{_fmt_num(state['verified'])}</b>\n"
                 f"├ 📨 অনুরোধ : {_fmt_num(state['requests_sent'])}\n"
                 f"├ ❌ ব্যর্থ : {state['failed']}  |  ⚠ थ्रटল : {state['throttled']}\n"
                 f"├ 🔑 টোকেন : {state['token_count']}\n"
                 f"└ ⏱ সময় : {time.perf_counter() - state['start_t']:.1f}s\n"
-                f"\n"
-                f"<i>🕐 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</i>"
+                f"\n<i>🕐 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</i>"
             )
             try:
                 await bot.edit_message_text(
@@ -390,7 +353,6 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
                 )
             except Exception:
                 pass
-
     except Exception as e:
         logger.exception("visit error")
         try:
@@ -405,13 +367,12 @@ async def _run_visit_single(uid: int, region: str, chat_id: int,
         _active_visits.pop(uid, None)
 
 
-# ===== কমান্ড হ্যান্ডলার =====
+# ===== কমান্ড =====
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
     txt = (
-        f"👋 <b>HAFSAN VISIT BOT</b>\n"
-        f"{'─' * 28}\n"
+        f"👋 <b>HAFSAN VISIT BOT</b>\n{'─' * 28}\n"
         f"🎯 <b>কমান্ড</b>\n"
         f"├ <code>/visit &lt;UID&gt;</code> — ভিজিট শুরু\n"
         f"├ <code>/status</code> — চলমান ভিজিট\n"
@@ -419,14 +380,13 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"├ <code>/stopall</code> — সব বন্ধ\n"
         f"├ <code>/accounts</code> — ফ্রেশ অ্যাকাউন্ট\n"
         f"├ <code>/pool</code> — পুল দেখুন\n"
-        f"└ <code>/help</code> — এই মেসেজ\n"
-        f"\n"
+        f"└ <code>/help</code> — এই মেসেজ\n\n"
         f"⚙ <b>সেটিংস</b>\n"
         f"├ অঞ্চল : {_region_flag(config.DEFAULT_REGION)} <b>{config.DEFAULT_REGION}</b>\n"
         f"├ সময় : <b>{core.TOTAL_DURATION_SECONDS}s</b>\n"
         f"├ WARMUP : <b>{core.VISIT_PER_REQUEST_WARM}/req × {core.VISIT_THREADS_WARM}T</b>\n"
         f"├ ULTRA : <b>{core.VISIT_PER_REQUEST_ULTRA}/req × {core.VISIT_THREADS_ULTRA}T</b>\n"
-        f"├ थ्रटল নিয়ন্ত্রণ : <b>{'চালু' if config.ADAPTIVE_THROTTLE else 'বন্ধ'}</b>\n"
+        f"├ थ्रটল : <b>{'চালু' if config.ADAPTIVE_THROTTLE else 'বন্ধ'}</b>\n"
         f"└ মৌলিক বিরতি : <b>{config.BASE_SLEEP*1000:.0f}ms</b>\n"
     )
     await update.message.reply_text(txt, parse_mode=ParseMode.HTML)
@@ -439,7 +399,6 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_visit(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
-
     if not context.args:
         await update.message.reply_text(
             "❌ <b>ব্যবহার</b>: <code>/visit &lt;UID&gt;</code>\n"
@@ -447,26 +406,20 @@ async def cmd_visit(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML,
         )
         return
-
     uid_s = context.args[0].strip()
     if not uid_s.isdigit() or int(uid_s) <= 0:
-        await update.message.reply_text(
-            "❌ <b>অবৈধ UID</b> — শুধু সংখ্যা দিন।",
-            parse_mode=ParseMode.HTML,
-        )
+        await update.message.reply_text("❌ <b>অবৈধ UID</b>", parse_mode=ParseMode.HTML)
         return
 
     uid = int(uid_s)
-    region = (context.args[1].upper()
-              if len(context.args) > 1 else config.DEFAULT_REGION)
+    region = (context.args[1].upper() if len(context.args) > 1
+              else config.DEFAULT_REGION)
     if region not in ("BD", "IND"):
         region = config.DEFAULT_REGION
 
     if uid in _active_visits and _active_visits[uid].get("running"):
         await update.message.reply_text(
-            f"⏳ <b>UID {uid} ইতিমধ্যে চলছে</b>\n"
-            f"আগে <code>/stop {uid}</code> করুন।",
-            parse_mode=ParseMode.HTML,
+            f"⏳ <b>UID {uid} ইতিমধ্যে চলছে</b>", parse_mode=ParseMode.HTML
         )
         return
 
@@ -474,16 +427,13 @@ async def cmd_visit(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⏳ <b>UID {uid}</b> এর জন্য ভিজিট শুরু হচ্ছে...",
         parse_mode=ParseMode.HTML,
     )
-
     task = asyncio.create_task(
         _run_visit_single(uid, region, update.effective_chat.id,
                           msg.message_id, context.bot)
     )
     _active_visits[uid] = {
-        "running": True,
-        "chat_id": update.effective_chat.id,
-        "message_id": msg.message_id,
-        "start_t": time.perf_counter(),
+        "running": True, "chat_id": update.effective_chat.id,
+        "message_id": msg.message_id, "start_t": time.perf_counter(),
         "task": task,
     }
 
@@ -492,9 +442,8 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
     if not _active_visits:
-        await update.message.reply_text(
-            "📭 কোনো ভিজিট চলছে না।", parse_mode=ParseMode.HTML
-        )
+        await update.message.reply_text("📭 কোনো ভিজিট চলছে না।",
+                                         parse_mode=ParseMode.HTML)
         return
     lines = ["⚡ <b>চলমান ভিজিট</b>"]
     for uid, info in _active_visits.items():
@@ -511,30 +460,23 @@ async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
     if not context.args:
-        await update.message.reply_text(
-            "ব্যবহার: <code>/stop &lt;UID&gt;</code>",
-            parse_mode=ParseMode.HTML,
-        )
+        await update.message.reply_text("ব্যবহার: <code>/stop &lt;UID&gt;</code>",
+                                         parse_mode=ParseMode.HTML)
         return
     uid_s = context.args[0].strip()
     if not uid_s.isdigit():
-        await update.message.reply_text("অবৈধ UID", parse_mode=ParseMode.HTML)
         return
     uid = int(uid_s)
     info = _active_visits.get(uid)
     if not info or not info.get("running"):
-        await update.message.reply_text(
-            f"📭 UID <code>{uid}</code> চলছে না।",
-            parse_mode=ParseMode.HTML,
-        )
+        await update.message.reply_text(f"📭 UID <code>{uid}</code> চলছে না।",
+                                         parse_mode=ParseMode.HTML)
         return
     task = info.get("task")
     if task and not task.done():
         task.cancel()
-    await update.message.reply_text(
-        f"🛑 UID <code>{uid}</code> বন্ধ করা হয়েছে।",
-        parse_mode=ParseMode.HTML,
-    )
+    await update.message.reply_text(f"🛑 UID <code>{uid}</code> বন্ধ।",
+                                     parse_mode=ParseMode.HTML)
 
 
 async def cmd_stopall(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -548,8 +490,7 @@ async def cmd_stopall(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 task.cancel()
             count += 1
     await update.message.reply_text(
-        f"🛑 <b>{count}</b> টি ভিজিট বন্ধ করা হয়েছে।",
-        parse_mode=ParseMode.HTML,
+        f"🛑 <b>{count}</b> টি ভিজিট বন্ধ করা হয়েছে।", parse_mode=ParseMode.HTML
     )
 
 
@@ -560,20 +501,13 @@ async def cmd_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     accounts = data.get("accounts", [])
     updated = data.get("updated_at", 0)
     if not accounts:
-        await update.message.reply_text(
-            "📭 <b>কোনো ফ্রেশ অ্যাকাউন্ট নেই</b>\n"
-            "<code>/visit &lt;UID&gt;</code> দিলে তৈরি হবে।",
-            parse_mode=ParseMode.HTML,
-        )
+        await update.message.reply_text("📭 কোনো ফ্রেশ অ্যাকাউন্ট নেই।",
+                                         parse_mode=ParseMode.HTML)
         return
-    lines = [
-        f"🆕 <b>FRESH ACCOUNTS ({len(accounts)})</b>",
-        f"📁 <code>{config.VISIT_ACCOUNTS_FILE}</code>",
-    ]
+    lines = [f"🆕 <b>FRESH ACCOUNTS ({len(accounts)})</b>",
+             f"📁 <code>{config.VISIT_ACCOUNTS_FILE}</code>"]
     if updated:
-        lines.append(
-            f"🕐 Updated : {datetime.fromtimestamp(updated).strftime('%Y-%m-%d %H:%M:%S')}"
-        )
+        lines.append(f"🕐 Updated : {datetime.fromtimestamp(updated).strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append("")
     for i, a in enumerate(accounts[:12], 1):
         lines.append(
@@ -593,8 +527,7 @@ async def cmd_pool(update: Update, context: ContextTypes.DEFAULT_TYPE):
     bd = sum(1 for a in accounts if str(a.get("region", "")).upper() == "BD")
     ind = sum(1 for a in accounts if str(a.get("region", "")).upper() in ("IND", "IN"))
     await update.message.reply_text(
-        f"🔑 <b>TOKEN POOL</b>\n"
-        f"{'─' * 28}\n"
+        f"🔑 <b>TOKEN POOL</b>\n{'─' * 28}\n"
         f"├ 🇧🇩 BD  : <b>{bd}</b>\n"
         f"├ 🇮🇳 IND : <b>{ind}</b>\n"
         f"├ 📦 মোট : <b>{len(accounts)}</b>\n"
@@ -603,12 +536,11 @@ async def cmd_pool(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# ===== বুটস্ট্র্যাপ =====
+# ===== বুটস্ট্র্যাপ + webhook (aiohttp web server, NO run_webhook) =====
 async def _post_init(application: Application):
     logger.info("🚀 HAFSAN VISIT BOT ready")
     logger.info(f"👑 Admins: {config.ADMIN_IDS}")
     logger.info(f"🌐 Region: {config.DEFAULT_REGION}")
-    logger.info(f"⚙ थ्रटল: {'ON' if config.ADAPTIVE_THROTTLE else 'OFF'}")
 
 
 def main():
@@ -636,15 +568,47 @@ def main():
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "")
 
     if render_url:
-        webhook_url = f"{render_url}/webhook"
-        logger.info(f"🌐 Webhook mode: {webhook_url}")
-        application.run_webhook(
-            listen="0.0.0.0",
-            port=port,
-            url_path="webhook",
-            webhook_url=webhook_url,
-            allowed_updates=Update.ALL_TYPES,
-        )
+        # ===== নিজস্ব aiohttp web server, webhook सेटअप और healthcheck =====
+        async def _webhook_handler(request: web.Request):
+            try:
+                data = await request.json()
+                update = Update.de_json(data, application.bot)
+                await application.process_update(update)
+            except Exception as e:
+                logger.exception(f"webhook error: {e}")
+            return web.Response(text="ok")
+
+        async def _health(request: web.Request):
+            return web.Response(text="alive")
+
+        async def _on_startup(app):
+            await application.initialize()
+            webhook_url = f"{render_url}/webhook"
+            await application.bot.set_webhook(
+                url=webhook_url,
+                drop_pending_updates=True,
+                allowed_updates=Update.ALL_TYPES,
+            )
+            await application.start()
+            logger.info(f"🌐 Webhook set: {webhook_url}")
+
+        async def _on_shutdown(app):
+            try:
+                await application.bot.delete_webhook()
+                await application.stop()
+                await application.shutdown()
+            except Exception:
+                pass
+
+        web_app = web.Application()
+        web_app.router.add_post("/webhook", _webhook_handler)
+        web_app.router.add_get("/", _health)
+        web_app.router.add_get("/health", _health)
+        web_app.on_startup.append(_on_startup)
+        web_app.on_shutdown.append(_on_shutdown)
+
+        logger.info(f"🚀 Starting aiohttp web server on 0.0.0.0:{port}")
+        web.run_app(web_app, host="0.0.0.0", port=port)
     else:
         logger.info("🔄 Polling mode (local)")
         application.run_polling(allowed_updates=Update.ALL_TYPES)
